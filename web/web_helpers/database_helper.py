@@ -3,14 +3,16 @@ import sqlite3
 import time
 from dotenv import load_dotenv, find_dotenv
 
-# Database configuration and system for storing watering data
+# database configuration and system for storing watering data
 
-# Environment variables
+# environment variables
 load_dotenv(find_dotenv(".env"))
+
 DB_PATH = os.getenv("DB_PATH", "readings.db")
 
-# Database helper functions
-
+#
+# database helper functions
+#
 def setup_database():
     # Connects and intialises scheme for sqlite databse
     with sqlite3.connect(DB_PATH) as conn:
@@ -21,7 +23,9 @@ def setup_database():
             CREATE TABLE IF NOT EXISTS readings (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 time INTEGER NOT NULL,
-                soil_moisture REAL NOT NULL
+                soil_moisture REAL NOT NULL,
+                temperature REAL NOT NULL,
+                humidity REAL NOT NULL
             )
         """)
 
@@ -43,19 +47,20 @@ def setup_database():
 
         conn.commit()
 
-# Updaters of data
-
-def add_reading(time, soil_moisture):
+#
+# updaters of data
+#
+def add_reading(time, soil_moisture, temperature, humidity):
     # Inserts readings with time and soil moisture into the database
     with sqlite3.connect(DB_PATH) as conn:
         cur = conn.cursor()
 
         query = """
-                INSERT INTO readings (time, soil_moisture) 
-                VALUES (?, ?)
+                INSERT INTO readings (time, soil_moisture, temperature, humidity) 
+                VALUES (?, ?, ?, ?)
         """
 
-        cur.execute(query, (time, soil_moisture))
+        cur.execute(query, (time, soil_moisture, temperature, humidity))
         conn.commit()
 
 def add_water(time):
@@ -85,8 +90,9 @@ def get_setting(key: str):
     else:
         return None
 
-# Getters of data
-
+#
+# getters of data
+#
 def get_readings(since):
     # Fetches readings since a certain time
 
@@ -106,7 +112,9 @@ def get_readings(since):
     return [
         {
             "time": row[1],
-            "soil_moisture": row[2]
+            "soil_moisture": row[2],
+            "temperature": row[3],
+            "humidity": row[4],
         }
         for row in rows
     ]

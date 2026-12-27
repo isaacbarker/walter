@@ -1,92 +1,89 @@
-// init chart
-const canvas = document.getElementById("soilMoisture");
-const ctx = canvas.getContext("2d");
+const TEXT_COLOR = '#FCFCF3';
+const FONT_FAMILY = "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif";
 
-// scale canvas to screen width
-if (window.innerWidth < 1920) {
-    canvas.width = 0.75 * window.innerWidth;
-} else {
-    canvas.width = 1080;
+function initialiseChart(id, colour, title) {
+    // init chart
+    const canvas = document.getElementById(id);
+    const ctx = canvas.getContext("2d");
+
+    // shared axis styling
+    const axisBase = {
+        grid: { display: false },
+        border: { color: TEXT_COLOR },
+        ticks: { color: TEXT_COLOR },
+    };
+
+    const chart = new Chart(ctx, {
+        type: "line",
+        data: {
+            datasets: [{
+                data: [],
+                fill: true,
+                borderColor: colour,
+                tension: 0.1,
+            }],
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            scales: {
+                x: {
+                    ...axisBase,
+                    type: "time",
+                    offset: true,
+                    time: {
+                        tooltipFormat: "dd/MM/yyyy HH:mm",
+                        displayFormats: {
+                            minute: "HH:mm",
+                            hour: "dd/MM HH:mm",
+                            day: "dd/MM/yyyy",
+                            month: "MMM yyyy",
+                        },
+                    },
+                    ticks: {
+                        ...axisBase.ticks,
+                        autoSkip: true,
+                        maxTicksLimit: 6,
+                        autoSkipPadding: 30,
+                        maxRotation: 0,
+                    },
+                },
+                y: {
+                    ...axisBase,
+                    min: 0,
+                    max: 100,
+                    title: {
+                        display: true,
+                        text: title,
+                        color: TEXT_COLOR,
+                        font: { family: FONT_FAMILY, size: 15 },
+                    },
+                },
+            },
+            plugins: {
+                legend: { display: false },
+                decimation: {
+                    enabled: true,
+                    algorithm: "min-max",
+                    samples: 50,
+                },
+            },
+        },
+    });
+
+    return chart;
 }
 
-let chart = new Chart(ctx, {
-    type: "line",
-    data: {
-        labels: [],
-        datasets: [{
-            data: [],
-            fill: true,
-            borderColor: '#8ec07c',
-            tension: 0.1,
-        }],
-    },
-    options: {
-        responsive: false,
-        maintainAspectRatio: true,
-        scales: {
-            x: {
-                type: "time",
-                time: {
-                    tooltipFormat: "dd/MM/yyyy HH:mm", // hover format
-                    displayFormats: {
-                        minute: "HH:mm",
-                        hour: "dd/MM HH:mm",
-                        day: "dd/MM/yyyy",
-                        month: "MMM yyyy"
-                    }
-                },
-                grid: {
-                    display: false
-                },
-                border: {
-                    color: '#fffef2'
-                },
-                ticks: {
-                    source: "auto",
-                    color: '#fffef2'
-                },
-                min: undefined,
-                max: undefined,
-                offset: true,
-            },
-            y: {
-                title: {
-                    text: "Soil Moisture / %",
-                    font: {
-                        family: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
-                        size: 15,
-                    },
-                    display: true,
-                    color: '#fffef2'
-                },
-                ticks: {
-                    color: '#fffef2'
-                },
-                grid: {
-                    display: false
-                },
-                border: {
-                    color: '#fffef2'
-                },
-                min: 0,
-                max: 100
-            }
-        },
-        plugins: {
-            legend:  {
-                display: false
-            },
-            decimation: {
-                enabled: true,
-                algorithm: 'min-max', // preserves peaks and valleys
-                samples: 100 // keep ~200 points max
-            }
-        }
-    },
-});
+// initialise charts
+const soilMoistureChart = initialiseChart("soilMoistureChart", "#C9A66B", "Soil Moisture / %")
+const temperatureChart = initialiseChart("temperatureChart", "#FF9F45", "Temperature / °C")
+const humidityChart = initialiseChart("humidityChart", "#5AA9FF", "Humidity / %")
 
 // load in stats and change based on data
-const soilMoisture = document.getElementById("soil");
+const soilMoistureText = document.getElementById("soilMoisture");
+const temperatureText = document.getElementById("temperature")
+const humidityText = document.getElementById("humidity")
+
 const lastWatered = document.getElementById("water");
 const countdown = document.getElementById("countdown")
 
@@ -98,7 +95,7 @@ let nextPollTime = Date.now();
 let intervalCountdownId;
 let intervalLoopId;
 
-// get dataRange
+// get data range
 const dataRangeSelect = document.getElementById("data-range");
 
 dataRangeSelect.addEventListener('change', () => {
@@ -109,7 +106,7 @@ dataRangeSelect.addEventListener('change', () => {
     intervalId = setInterval(getData, interval)
 })
 
-// grab data from source and prep for chart
+// grab data from source and update charts
 const getData = () => {
     nextPollTime = Date.now() + interval;
 
@@ -137,23 +134,40 @@ const getData = () => {
         .then(response => response.json())
         .then(readings => {
             let labels = [];
-            let data = [];
+            let moistureData = [];
+            let temperatureData = [];
+            let humidityData = [];
 
             for (let i = 0; i < readings.length; i++) {
                 const reading = readings[i];
-                data.push(reading["soil_moisture"]);
+
+                moistureData.push(reading["soil_moisture"]);
+                temperatureData.push(reading["temperature"]);
+                humidityData.push(reading["humidity"])
+
                 const time_ms = reading["time"] * 1000;
                 labels.push(time_ms)
             }
+            
+            // update charts
+            soilMoistureChart.data.labels = labels;
+            temperatureChart.data.labels = labels;
+            humidityChart.data.labels = labels;
 
-            chart.data.labels = labels;
-            chart.data.datasets[0].data = data;
+            soilMoistureChart.data.datasets[0].data = moistureData;
+            temperatureChart.data.datasets[0].data = temperatureData;
+            humidityChart.data.datasets[0].data = humidityData;
+            
             console.info("Refreshed readings from server: updating graph with results.")
-            chart.update()
+            
+            soilMoistureChart.update();
+            temperatureChart.update();
+            humidityChart.update();
 
             const last_reading = readings[readings.length - 1]
-            soilMoisture.innerHTML = `${last_reading["soil_moisture"]}%`
-
+            soilMoistureText.innerHTML = `${last_reading["soil_moisture"].toFixed(2)} %`
+            temperatureText.innerHTML = `${last_reading["temperature"].toFixed(2)} °C`
+            humidityText.innerHTML = `${last_reading["humidity"].toFixed(2)} %`
         })
         .catch(err => console.error(`Error occured when polling data: ${err}`));
 
@@ -175,5 +189,53 @@ const getData = () => {
 };
 
 getData();
-
 intervalLoopId = setInterval(getData, interval)
+
+// water enable/disable logic
+const waterToggle = document.getElementById("watering-toggle")
+let waterEnabled = true;
+
+// get watering initial state & set toggle
+function getWaterState() {
+    fetch("/water/allowed")
+        .then(r => r.json())
+        .then(data => {
+            waterEnabled = data["enabled"];
+            waterToggle.checked = waterEnabled;
+        })
+}
+
+// watering toggle options
+function disableWater() {
+    fetch("/water/off", {
+        method: "POST"
+    }).then(res => {
+        if (!res.ok) throw new Error("Request failed");
+    })
+    .catch(err => console.error(err));
+}
+
+function enableWater() {
+    fetch("/water/on", {
+        method: "POST"
+    }).then(res => {
+        if (!res.ok) throw new Error("Request failed");
+    })
+    .catch(err => console.error(err));
+}
+
+if (waterToggle !== null) {
+
+    getWaterState();
+    setInterval(getWaterState, 2000);
+
+    waterToggle.addEventListener('change', (event) => {
+    if (event.target.checked) {
+        console.log('Watering enabled');
+        enableWater();
+    } else {
+        console.log('Watering disabled');
+        disableWater();
+    }
+  });
+}

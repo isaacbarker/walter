@@ -5,8 +5,8 @@ from dotenv import load_dotenv, find_dotenv
 
 # Environment Variables
 load_dotenv(find_dotenv(".env"))
-SECRET_TOKEN = os.getenv("SECRET_TOKEN")
+PROBE_AUTH_TOKEN  = os.getenv("PROBE_AUTH_TOKEN")
 
 # Authenticator
 def is_authenticated(auth_header):
-    return auth_header == f"Bearer {SECRET_TOKEN}"
+    return auth_header == f"Bearer {PROBE_AUTH_TOKEN}"

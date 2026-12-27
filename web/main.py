@@ -1,10 +1,11 @@
 import os
 import time
+from datetime import datetime
+from functools import wraps
 
 from dotenv import load_dotenv, find_dotenv
-from flask import Flask, render_template, jsonify, request
-from flask_basicauth import BasicAuth
-from datetime import datetime
+from flask import Flask, render_template, jsonify, request, url_for, session, redirect
+from authlib.integrations.flask_client import OAuth
 
 from web_helpers.auth_helper import is_authenticated
 from web_helpers.database_helper import get_readings, add_reading, get_last_watered, add_water, setup_database, \
@@ -12,28 +13,62 @@ from web_helpers.database_helper import get_readings, add_reading, get_last_wate
 from web_helpers.email_helper import send_success_email, send_error_email
 from web_helpers.watering_helper import set_water_enabled, is_water_enabled
 
-# Serves web server for WALTER
+# serves web server for WALTER
 
-# Environment variables
+# environment variables
 load_dotenv(find_dotenv(".env"))
-SECRET_TOKEN  = os.getenv("SECRET_TOKEN")
 
-setup_database()
-
-# Initialise the value if it is not already present
 INITIAL_WATER_ENABLED = os.getenv("WATER_ENABLED").lower() in ("true", "1", "yes", "on")
 
+SECRET_KEY = os.environ["SECRET_KEY"]
+OIDC_NAME = "authentik"
+OIDC_CLIENT_ID = os.environ["OIDC_CLIENT_ID"]
+OIDC_CLIENT_SECRET = os.environ["OIDC_CLIENT_SECRET"]
+OIDC_DISCOVERY_URL = os.environ["OIDC_DISCOVERY_URL"]
+
+GITHUB_URL = os.getenv("GITHUB_URL", "https://github.com/isaacbarker/walter")
+
+# initialise the value if it is not already present
+
+
+# initialise flask app and auth
+app = Flask(__name__)
+app.secret_key = os.environ["SECRET_KEY"]
+
+oauth = OAuth(app)
+
+oauth.register(
+    name=OIDC_NAME,
+    client_id=OIDC_CLIENT_ID,
+    client_secret=OIDC_CLIENT_SECRET,
+    server_metadata_url=OIDC_DISCOVERY_URL,
+    client_kwargs={"scope": "openid profile email"},
+)
+
+# initialise db
+setup_database()
+
+# add default water setting
 if not get_setting("water_enabled"):
     set_water_enabled(INITIAL_WATER_ENABLED)
 
-# Initialise Flask App & Basic Auth
+# auth wrappers
+def probe_auth_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        # check if client has permission
+        if not is_authenticated(request.headers.get("Authorization")):
+            return jsonify(error="Authorization invalid"), 401
+        return view(*args, **kwargs) 
+    return wrapped 
 
-app = Flask(__name__)
-
-app.config["BASIC_AUTH_USERNAME"] = os.getenv("BASIC_AUTH_USERNAME")
-app.config["BASIC_AUTH_PASSWORD"] = os.getenv("BASIC_AUTH_PASSWORD")
-
-basic_auth = BasicAuth(app)
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if "user" not in session:
+            return redirect(url_for("login"))
+        return view(*args, **kwargs)
+    return wrapped
 
 # robots.txt serve on root
 @app.route("/robots.txt")
@@ -45,15 +80,37 @@ def static_from_root():
 def index():
     return render_template("index.html")
 
-# Dashboard route
-@app.route("/dashboard", methods=["GET"])
-@basic_auth.required
-def dashboard():
-    return render_template("dashboard.html")
+# authentication
+@app.route("/login")
+def login():
+    callback = url_for("auth_callback", _external=True)
+    return oauth.authentik.authorize_redirect(callback)
 
-# Readings, logging and polling methods
+@app.route("/auth/callback")
+def auth_callback():
+    token = oauth.authentik.authorize_access_token()
+    session["user"] = dict(token["userinfo"])
+    session["id_token"] = token["id_token"]
+    return redirect(url_for("index"))
 
-# Fetch readings for plotting
+@app.route("/logout")
+def logout():
+    id_token = session.get("id_token")
+    session.clear()
+    metadata = oauth.authentik.load_server_metadata()
+    url = metadata["end_session_endpoint"]
+    if id_token:
+        url += f"?id_token_hint={id_token}"
+    return redirect(url)
+
+# github route
+@app.route("/github")
+def github():
+    return redirect(GITHUB_URL)
+
+# readings, logging and polling methods
+
+# fetch readings for plotting
 @app.route("/reading", methods=["GET"])
 def get_reading():
     # read input to get time frame required
@@ -68,18 +125,15 @@ def get_reading():
     # return json data
     return jsonify(readings)
 
-# Add readings from bot
+# add readings from probe
 @app.route("/reading", methods=["POST"])
+@probe_auth_required
 def post_reading():
-    # check if client has permission
-    if not is_authenticated(request.headers.get("Authorization")):
-        return jsonify(error="Authorization invalid"), 401
-
     # check the body is of valid format
     try:
         data = request.get_json()
 
-        if not isinstance(data.get("soil_moisture"), (int, float)):
+        if not (isinstance(data.get("soil_moisture"), (int, float)) and isinstance(data.get("temperature"), (int, float)) and isinstance(data.get("humidity"), (int, float))):
             return jsonify(error="Reading incorrectly formatted"), 400
 
     except Exception as e:
@@ -89,15 +143,16 @@ def post_reading():
     # extract information from body and add reading to database
     time_stamp    = time.time()
     soil_moisture = data.get("soil_moisture")
+    temperature   = data.get("temperature")
+    humidity      = data.get("humidity")
 
-    add_reading(time_stamp, soil_moisture)
+    add_reading(time_stamp, soil_moisture, temperature, humidity)
 
     return jsonify(status="ok"), 200
 
-# Watering, logging and polling methods
+# watering, logging and polling methods
 
-
-# Fetch most recent watering times
+# fetch most recent watering times
 @app.route("/water", methods=["GET"])
 def get_water():
     last_watered = get_last_watered()
@@ -108,13 +163,10 @@ def get_water():
     else:
         return jsonify(last_watered)
 
-# Log water event
+# log water event
 @app.route("/water", methods=["POST"])
+@probe_auth_required
 def post_water():
-    # check if client has permission
-    if not is_authenticated(request.headers.get("Authorization")):
-        return jsonify(error="Authorization invalid"), 401
-
     # extract information from body and add event to database
     time_stamp = time.time()
 
@@ -125,32 +177,29 @@ def post_water():
 
     return jsonify(status="ok"), 200
 
-# Control routes for syncing with bot (timezones) and control (enabling/disabling water)
+# control routes for syncing with bot (timezones) and control (enabling/disabling water)
 
-# Water enabled or disabled routes
+# water enabled or disabled routes
 @app.route("/water/allowed", methods=["GET"])
 def water_allowed():
     return jsonify(enabled=is_water_enabled()), 200
 
 @app.route("/water/off", methods=["POST"])
-@basic_auth.required
+@login_required
 def water_off():
     set_water_enabled(False)
     return "", 204
 
 @app.route("/water/on", methods=["POST"])
-@basic_auth.required
+@login_required
 def water_on():
     set_water_enabled(True)
     return "", 204
 
-# Error alerting route to send to mail list
+# error alerting route to send to mail list
 @app.route("/alert", methods=["POST"])
+@probe_auth_required
 def alert():
-    # check if client has permission
-    if not is_authenticated(request.headers.get("Authorization")):
-        return jsonify(error="Authorization invalid"), 401
-
     # get log from body
     try:
         data = request.get_json()
@@ -169,7 +218,7 @@ def alert():
 
     return jsonify(status="ok"), 200
 
-# Time keeping routes
+# time keeping routes
 @app.route("/timezone", methods=["GET"])
 def get_time_zone():
     dt_tz = datetime.now().astimezone()
@@ -180,6 +229,6 @@ def get_time():
     seconds = time.time()
     return jsonify(time=seconds)
 
-# Running Server & DB configuration
+# run server
 if __name__ == "__main__":
     app.run(host="0.0.0.0", debug=True)
