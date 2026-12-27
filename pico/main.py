@@ -1,37 +1,36 @@
 import time
-from machine import Pin, I2C, ADC
+import gc
 import machine
-from sh1106 import SH1106_I2C
 import network
 import rp2
 import framebuf
-import ntptime
+from machine import Pin, I2C, ADC
+from sh1106 import SH1106_I2C
 import urequests as requests
 import ujson as json
 import uasyncio as asyncio
-import gc
 
 import config
 
 ## PICO logic for WALTER
-# Communicates with API to log watering and monitor soil moisture sensors
+# communicates with API to log watering and monitor soil moisture sensors
 
-## Configuration
+## configuration
 
 # ensure API_ROUTE has trailing /
 if not config.API_ROUTE.endswith("/"):
     config.API_ROUTE += "/"
 
-## Display System
+## display system
 
-# Initialise I2C panel
+# initialise I2C panel
 
 # Pin setup
 sda = Pin(config.DISPLAY_SDA_PIN)
 scl = Pin(config.DISPLAY_SCL_PIN)
 i2c = I2C(0, sda=sda, scl=scl, freq=400_000)
 
-# Initialisation and clearing
+# initialisation and clearing
 display = SH1106_I2C(
     config.DISPLAY_WIDTH,
     config.DISPLAY_HEIGHT,
@@ -43,41 +42,44 @@ time.sleep(0.1)
 display.fill(0)
 display.show()
 
-# Load logo template for display
+# load logo template for display
 with open("oled_template.bin", "rb") as f:
     template_buffer = f.read()
 
-## Initialise GPIO pins for watering system
+## initialise GPIO pins for watering system
 
-# Soil Moisture
+# soil Moisture
 soil_sensor = ADC(config.SOIL_SENSOR_PIN)
 
-# Pump switch
+# pump switch
 pump = Pin(config.PUMP_PIN, Pin.OUT)
 pump.value(0)
 
-
 ## WLAN configuration & connection
-async def connect(ssid: str, psk: str, country="GB", max_wait=30) -> network.WLAN:
-    # configuration
+async def connect(ssid, psk, country="GB", max_wait=30):
     rp2.country(country)
     wlan = network.WLAN(network.STA_IF)
 
-    # connect
-    wlan.active(True)
-    wlan.connect(ssid, psk)
+    for attempt in range(3):
+        wlan.active(True)
+        wlan.config(pm=0xa11140)  # disable power saving
+        wlan.connect(ssid, psk)
 
-    # await connection
-    while max_wait > 0:
-        if wlan.status() < 0 or wlan.status() >= 3:
-            break
-        max_wait -= 1
-        await asyncio.sleep(1)
+        for _ in range(max_wait):
+            if wlan.status() < 0 or wlan.status() >= 3:
+                break
+            await asyncio.sleep(1)
 
-    if wlan.status() != 3:
-        return None  # connection not successful
+        if wlan.status() == 3:
+            return wlan
 
-    return wlan
+        print("WiFi failed, status:", wlan.status())
+        wlan.disconnect()
+        wlan.active(False)
+        wlan.deinit()  # power down the Wi-Fi chip
+        await asyncio.sleep(5)
+
+    return None
 
 
 ## API communications
@@ -102,28 +104,28 @@ def sanitize_reading(value):
     return float(value)
 
 
-# Timezone offsets
+# timezone offsets
 def get_tz_offset() -> float:
     response = requests.get(f"{config.API_ROUTE}timezone", timeout=5)
     offset = response.json().get("local_offset", 0.0)
     response.close()
-    gc.collect()
     return offset
 
 
-# Time
+# time
 def get_time() -> float:
     response = requests.get(f"{config.API_ROUTE}time", timeout=5)
     time = response.json().get("time", 0.0)
     response.close()
-    gc.collect()
     return time
 
 
-# Log Reading
-def post_reading(soil_moisture):
+# log reading
+def post_reading(soil_moisture, temperature = 0, humidity = 0):
     data = {
-        "soil_moisture": round(soil_moisture, 2)
+        "soil_moisture": soil_moisture,
+        "temperature": temperature,
+        "humidity": humidity
     }
 
     json_data = json.dumps(data)
@@ -131,36 +133,32 @@ def post_reading(soil_moisture):
     response = requests.post(f"{config.API_ROUTE}reading", data=json_data, headers=get_headers(len(json_data)),
                              timeout=5)
     response.close()
-    gc.collect()
 
 
-# Log Watering
+# log Watering
 def post_watering():
     response = requests.post(f"{config.API_ROUTE}water", headers={"Authorization": f"Bearer {config.SECRET_TOKEN}"},
                              timeout=5)
     response.close()
-    gc.collect()
 
 
-# Get last watered
+# get last watered
 def get_last_watered():
     response = requests.get(f"{config.API_ROUTE}water", timeout=5)
     last_watered = response.json().get("last_watered", 0)
     response.close()
-    gc.collect()
     return last_watered
 
 
-# Check if water is allowed by server
+# check if water is allowed by server
 def is_water_allowed():
     response = requests.get(f"{config.API_ROUTE}water/allowed", timeout=5)
     can_water = response.json().get("enabled")
     response.close()
-    gc.collect()
     return can_water
 
 
-# Sends alert if an error occurs
+# sends alert if an error occurs
 def alert(error_msg):
     data = {
         "error": error_msg
@@ -170,12 +168,11 @@ def alert(error_msg):
 
     response = requests.post(f"{config.API_ROUTE}alert", data=json_data, headers=get_headers(len(json_data)), timeout=5)
     response.close()
-    gc.collect()
 
 
-## Sensors, Pump and Screen logic
+## sensors, pump and screen logic
 
-# Read soil moisture from sensor
+# read soil moisture from sensor
 def get_reading() -> float:
     pd = soil_sensor.read_u16() * 3.3 / 65535
     relative_moisture = 100 - (
@@ -183,7 +180,7 @@ def get_reading() -> float:
     return sanitize_reading(relative_moisture)
 
 
-# Turn on pump for duration to water plant
+# turn on pump for duration to water plant
 async def water():
     pump.value(1)
 
@@ -192,7 +189,7 @@ async def water():
     pump.value(0)
 
 
-# Update display OLED
+# update display OLED
 def update_display(soil_moisture, last_watered, current_time, local_offset):
     # add logo template to display
     template = framebuf.FrameBuffer(bytearray(template_buffer), config.DISPLAY_WIDTH, config.DISPLAY_HEIGHT,
@@ -215,7 +212,7 @@ def update_display(soil_moisture, last_watered, current_time, local_offset):
     display.show()
 
 
-## Run time loop
+## run time loop
 async def loop():
     while True:
 
@@ -251,9 +248,10 @@ async def loop():
 
                 # update moisture reading
                 new_relative_moisture = get_reading()
+                await asyncio.sleep(60) # allow cooldown 
 
                 # check watering has been effective if not trigger error
-                if int(new_relative_moisture) >= int(relative_moisture):
+                if int(new_relative_moisture) > int(relative_moisture):
                     print("Recording watering")
                     post_watering()  # record watering
                     last_watered = current_time
@@ -278,6 +276,7 @@ async def loop():
             # sleep for interval
             await asyncio.sleep_ms(config.SAMPLE_INTERVAL)
         except Exception as e:
+            print(e)
             machine.reset()
         finally:
             gc.collect()

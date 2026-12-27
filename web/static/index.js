@@ -190,3 +190,52 @@ const getData = () => {
 
 getData();
 intervalLoopId = setInterval(getData, interval)
+
+// water enable/disable logic
+const waterToggle = document.getElementById("watering-toggle")
+let waterEnabled = true;
+
+// get watering initial state & set toggle
+function getWaterState() {
+    fetch("/water/allowed")
+        .then(r => r.json())
+        .then(data => {
+            waterEnabled = data["enabled"];
+            waterToggle.checked = waterEnabled;
+        })
+}
+
+// watering toggle options
+function disableWater() {
+    fetch("/water/off", {
+        method: "POST"
+    }).then(res => {
+        if (!res.ok) throw new Error("Request failed");
+    })
+    .catch(err => console.error(err));
+}
+
+function enableWater() {
+    fetch("/water/on", {
+        method: "POST"
+    }).then(res => {
+        if (!res.ok) throw new Error("Request failed");
+    })
+    .catch(err => console.error(err));
+}
+
+if (waterToggle !== null) {
+
+    getWaterState();
+    setInterval(getWaterState, 2000);
+
+    waterToggle.addEventListener('change', (event) => {
+    if (event.target.checked) {
+        console.log('Watering enabled');
+        enableWater();
+    } else {
+        console.log('Watering disabled');
+        disableWater();
+    }
+  });
+}
